@@ -124,4 +124,356 @@ describe('Codegen', () => {
 
     assert.deepEqual(watToSexp(output), watToSexp(codegen.generate()));
   });
+
+  it('generates code for simple arithmetic', () => {
+    const input = `
+function add(a, b) {
+    return a + b;
+}
+
+add(10, 20);
+`;
+
+    const output = `
+(module
+  (func $add (param $a i32) (param $b i32) (result i32)
+    (i32.add (local.get $a) (local.get $b))
+  )
+
+  (func $_start (export "_start") (result i32)
+    (call $add (i32.const 10) (i32.const 20))
+  )
+
+  (export "add" (func $add))
+)
+`;
+
+    const lexer = new Lexer(input);
+    const parser = new Parser(lexer);
+    const codegen = new Codegen(parser.parseProgram());
+
+    assert.deepEqual(watToSexp(output), watToSexp(codegen.generate()));
+  });
+
+  it('generates code for multiple arithmetic operations', () => {
+    const input = `
+function calc(x, y, z) {
+    return (x + y) * z - x / y;
+}
+
+calc(5, 3, 2);
+`;
+
+    const output = `
+(module
+  (func $calc (param $x i32) (param $y i32) (param $z i32) (result i32)
+    (i32.sub (i32.mul (i32.add (local.get $x) (local.get $y)) (local.get $z)) (i32.div_s (local.get $x) (local.get $y)))
+  )
+
+  (func $_start (export "_start") (result i32)
+    (call $calc (i32.const 5) (i32.const 3) (i32.const 2))
+  )
+
+  (export "calc" (func $calc))
+)
+`;
+
+    const lexer = new Lexer(input);
+    const parser = new Parser(lexer);
+    const codegen = new Codegen(parser.parseProgram());
+
+    assert.deepEqual(watToSexp(output), watToSexp(codegen.generate()));
+  });
+
+  it('generates code for simple if-else', () => {
+    const input = `
+function max(a, b) {
+    if (a > b) {
+        return a;
+    } else {
+        return b;
+    }
+}
+
+max(15, 7);
+`;
+
+    const output = `
+(module
+  (func $max (param $a i32) (param $b i32) (result i32)
+    (if (result i32)
+      (i32.gt_s (local.get $a) (local.get $b))
+      (then
+        (local.get $a)
+      )
+      (else
+        (local.get $b)
+      )
+    )
+  )
+
+  (func $_start (export "_start") (result i32)
+    (call $max (i32.const 15) (i32.const 7))
+  )
+
+  (export "max" (func $max))
+)
+`;
+
+    const lexer = new Lexer(input);
+    const parser = new Parser(lexer);
+    const codegen = new Codegen(parser.parseProgram());
+
+    assert.deepEqual(watToSexp(output), watToSexp(codegen.generate()));
+  });
+
+  it('generates code for function with local variable', () => {
+    const input = `
+function square(n) {
+    let result = n * n;
+    return result;
+}
+
+square(7);
+`;
+
+    const output = `
+(module
+  (func $square (param $n i32) (result i32)
+    (local $result i32)
+    (local.set $result (i32.mul (local.get $n) (local.get $n)))
+    (local.get $result)
+  )
+
+  (func $_start (export "_start") (result i32)
+    (call $square (i32.const 7))
+  )
+
+  (export "square" (func $square))
+)
+`;
+
+    const lexer = new Lexer(input);
+    const parser = new Parser(lexer);
+    const codegen = new Codegen(parser.parseProgram());
+
+    assert.deepEqual(watToSexp(output), watToSexp(codegen.generate()));
+  });
+
+  it('generates code for comparison operations', () => {
+    const input = `
+function isEqual(a, b) {
+    if (a == b) return 1;
+    return 0;
+}
+
+isEqual(5, 5);
+`;
+
+    const output = `
+(module
+  (func $isEqual (param $a i32) (param $b i32) (result i32)
+    (if (result i32)
+      (i32.eq (local.get $a) (local.get $b))
+      (then
+        (i32.const 1)
+      )
+      (else
+        (i32.const 0)
+      )
+    )
+  )
+
+  (func $_start (export "_start") (result i32)
+    (call $isEqual (i32.const 5) (i32.const 5))
+  )
+
+  (export "isEqual" (func $isEqual))
+)
+`;
+
+    const lexer = new Lexer(input);
+    const parser = new Parser(lexer);
+    const codegen = new Codegen(parser.parseProgram());
+
+    assert.deepEqual(watToSexp(output), watToSexp(codegen.generate()));
+  });
+
+  it('generates code for fibonacci', () => {
+    const input = `
+function fib(n) {
+    if (n <= 1) return n;
+    return fib(n - 1) + fib(n - 2);
+}
+
+fib(10);
+`;
+
+    const output = `
+(module
+  (func $fib (param $n i32) (result i32)
+    (if (result i32)
+      (i32.le_s (local.get $n) (i32.const 1))
+      (then
+        (local.get $n)
+      )
+      (else
+        (i32.add
+          (call $fib
+            (i32.sub (local.get $n) (i32.const 1))
+          )
+          (call $fib
+            (i32.sub (local.get $n) (i32.const 2))
+          )
+        )
+      )
+    )
+  )
+
+  (func $_start (export "_start") (result i32)
+    (call $fib (i32.const 10))
+  )
+
+  (export "fib" (func $fib))
+)
+`;
+
+    const lexer = new Lexer(input);
+    const parser = new Parser(lexer);
+    const codegen = new Codegen(parser.parseProgram());
+
+    assert.deepEqual(watToSexp(output), watToSexp(codegen.generate()));
+  });
+
+  it('generates code for modulo and division', () => {
+    const input = `
+function isDivisible(n, d) {
+    if (n % d == 0) return 1;
+    return 0;
+}
+
+isDivisible(20, 5);
+`;
+
+    const output = `
+(module
+  (func $isDivisible (param $n i32) (param $d i32) (result i32)
+    (if (result i32)
+      (i32.eq (i32.rem_s (local.get $n) (local.get $d)) (i32.const 0))
+      (then
+        (i32.const 1)
+      )
+      (else
+        (i32.const 0)
+      )
+    )
+  )
+
+  (func $_start (export "_start") (result i32)
+    (call $isDivisible (i32.const 20) (i32.const 5))
+  )
+
+  (export "isDivisible" (func $isDivisible))
+)
+`;
+
+    const lexer = new Lexer(input);
+    const parser = new Parser(lexer);
+    const codegen = new Codegen(parser.parseProgram());
+
+    assert.deepEqual(watToSexp(output), watToSexp(codegen.generate()));
+  });
+
+  it('generates code for nested if-else-if chain', () => {
+    const input = `
+function sign(n) {
+    if (n > 0) return 1;
+    if (n < 0) return -1;
+    return 0;
+}
+
+sign(5);
+`;
+
+    const output = `
+(module
+  (func $sign (param $n i32) (result i32)
+    (if (result i32)
+      (i32.gt_s (local.get $n) (i32.const 0))
+      (then
+        (i32.const 1)
+      )
+      (else
+        (if (result i32)
+          (i32.lt_s (local.get $n) (i32.const 0))
+          (then
+            (i32.sub (i32.const 0) (i32.const 1))
+          )
+          (else
+            (i32.const 0)
+          )
+        )
+      )
+    )
+  )
+
+  (func $_start (export "_start") (result i32)
+    (call $sign (i32.const 5))
+  )
+
+  (export "sign" (func $sign))
+)
+`;
+
+    const lexer = new Lexer(input);
+    const parser = new Parser(lexer);
+    const codegen = new Codegen(parser.parseProgram());
+
+    assert.deepEqual(watToSexp(output), watToSexp(codegen.generate()));
+  });
+
+  it('generates code for power function with loop', () => {
+    const input = `
+function power(base, exp) {
+    let result = 1;
+    while (exp > 0) {
+        result = result * base;
+        exp = exp - 1;
+    }
+    return result;
+}
+
+power(2, 8);
+`;
+
+    const output = `
+(module
+  (func $power (param $base i32) (param $exp i32) (result i32)
+    (local $result i32)
+    (local.set $result (i32.const 1))
+    (block $break
+      (loop $continue
+        (br_if $break (i32.le_s (local.get $exp) (i32.const 0)))
+        (local.set $result (i32.mul (local.get $result) (local.get $base)))
+        (local.set $exp (i32.sub (local.get $exp) (i32.const 1)))
+        (br $continue)
+      )
+    )
+    (local.get $result)
+  )
+
+  (func $_start (export "_start") (result i32)
+    (call $power (i32.const 2) (i32.const 8))
+  )
+
+  (export "power" (func $power))
+)
+`;
+
+    const lexer = new Lexer(input);
+    const parser = new Parser(lexer);
+    const codegen = new Codegen(parser.parseProgram());
+
+    assert.deepEqual(watToSexp(output), watToSexp(codegen.generate()));
+  });
 });

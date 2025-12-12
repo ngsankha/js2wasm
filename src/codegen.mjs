@@ -258,6 +258,10 @@ export class Codegen {
         if (!Array.isArray(node)) return false;
         if (node[0] === 'stmt' && node[1] && node[1][0] === 'return') return true;
         if (node[0] === 'return') return true;
+        // Check if it's a block containing a return statement
+        if (node[0] === 'block' && Array.isArray(node[1])) {
+            return node[1].some(stmt => this.hasReturn(stmt));
+        }
         return false;
     }
 
@@ -268,6 +272,14 @@ export class Codegen {
         }
         if (node[0] === 'return') {
             return node[1];
+        }
+        // Extract from block
+        if (node[0] === 'block' && Array.isArray(node[1])) {
+            for (const stmt of node[1]) {
+                if (this.hasReturn(stmt)) {
+                    return this.extractReturnValue(stmt);
+                }
+            }
         }
         return node;
     }
@@ -303,6 +315,10 @@ export class Codegen {
             case 'prefix':
                 if (node[1] === '!') {
                     return `(i32.eqz ${this.emitExpression(node[2])})`;
+                }
+                if (node[1] === '-') {
+                    // Unary minus: 0 - expr
+                    return `(i32.sub (i32.const 0) ${this.emitExpression(node[2])})`;
                 }
                 return '';
 
