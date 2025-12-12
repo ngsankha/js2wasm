@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import fs from 'node:fs';
 
 import { Lexer } from '../src/lexer.mjs';
 import { Parser } from '../src/parser.mjs';
@@ -30,18 +31,7 @@ describe('Parser', () => {
     });
 
     it('should parse the factorial program', () => {
-        const input = `
-function fact(n) {
-    let result = 1;
-    while (n > 0) {
-        result = result * n;
-        n = n - 1;
-    }
-    return result;
-}
-
-fact(5); // must return 120
-`;
+        const input = fs.readFileSync('./examples/factorial.js', 'utf-8');
 
         const lexer = new Lexer(input);
         const parser = new Parser(lexer);
@@ -116,18 +106,7 @@ fact(5); // must return 120
     });
 
     it('should parse the gcd program', () => {
-        const input = `
-function gcd(a, b) {
-    while (b != 0) {
-        let t = b;
-        b = a % b;
-        a = t;
-    }
-    return a;
-}
-
-gcd(48, 18); // must return 6
-`;
+        const input = fs.readFileSync('./examples/gcd.js', 'utf-8');
 
         const lexer = new Lexer(input);
         const parser = new Parser(lexer);
@@ -202,15 +181,7 @@ gcd(48, 18); // must return 6
     });
 
     it('should parse the ackermann program', () => {
-        const input = `
-function ack(m, n) {
-    if (m == 0) return n + 1;
-    if (n == 0) return ack(m - 1, 1);
-    return ack(m - 1, ack(m, n - 1));
-}
-
-ack(3, 4); // must return 125
-`;
+        const input = fs.readFileSync('./examples/ackermann.js', 'utf-8');
 
         const lexer = new Lexer(input);
         const parser = new Parser(lexer);
