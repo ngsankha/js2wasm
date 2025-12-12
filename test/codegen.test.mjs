@@ -476,4 +476,150 @@ power(2, 8);
 
     assert.deepEqual(watToSexp(output), watToSexp(codegen.generate()));
   });
+
+  it('applies tail call elimination to simple recursive function', () => {
+    const input = `
+function sum(n, acc) {
+    if (n == 0) return acc;
+    return sum(n - 1, acc + n);
+}
+
+sum(10, 0);
+`;
+
+    const output = `
+(module
+  (func $sum (param $n i32) (param $acc i32) (result i32)
+    (local $_n_next i32)
+    (local $_acc_next i32)
+    (local.set $_n_next (local.get $n))
+    (local.set $_acc_next (local.get $acc))
+    (block $tail_loop
+      (loop $tail_continue
+        (if
+          (i32.eq (local.get $n) (i32.const 0))
+          (then
+            (local.get $acc)
+          )
+          (else
+            (local.set $_n_next (i32.sub (local.get $n) (i32.const 1)))
+            (local.set $_acc_next (i32.add (local.get $acc) (local.get $n)))
+            (local.set $n (local.get $_n_next))
+            (local.set $acc (local.get $_acc_next))
+            (br $tail_continue)
+          )
+        )
+      )
+    )
+  )
+
+  (func $_start (export "_start") (result i32)
+    (call $sum (i32.const 10) (i32.const 0))
+  )
+
+  (export "sum" (func $sum))
+)
+`;
+
+    const lexer = new Lexer(input);
+    const parser = new Parser(lexer);
+    const codegen = new Codegen(parser.parseProgram());
+
+    assert.deepEqual(watToSexp(output), watToSexp(codegen.generate()));
+  });
+
+  it('applies tail call elimination to countdown function', () => {
+    const input = `
+function countdown(n) {
+    if (n <= 0) return 0;
+    return countdown(n - 1);
+}
+
+countdown(100);
+`;
+
+    const output = `
+(module
+  (func $countdown (param $n i32) (result i32)
+    (local $_n_next i32)
+    (local.set $_n_next (local.get $n))
+    (block $tail_loop
+      (loop $tail_continue
+        (if
+          (i32.le_s (local.get $n) (i32.const 0))
+          (then
+            (i32.const 0)
+          )
+          (else
+            (local.set $_n_next (i32.sub (local.get $n) (i32.const 1)))
+            (local.set $n (local.get $_n_next))
+            (br $tail_continue)
+          )
+        )
+      )
+    )
+  )
+
+  (func $_start (export "_start") (result i32)
+    (call $countdown (i32.const 100))
+  )
+
+  (export "countdown" (func $countdown))
+)
+`;
+
+    const lexer = new Lexer(input);
+    const parser = new Parser(lexer);
+    const codegen = new Codegen(parser.parseProgram());
+
+    assert.deepEqual(watToSexp(output), watToSexp(codegen.generate()));
+  });
+
+  it('does not apply tail call elimination to non-tail recursive functions', () => {
+    const input = `
+function fib(n) {
+    if (n <= 1) return n;
+    return fib(n - 1) + fib(n - 2);
+}
+
+fib(10);
+`;
+
+    // Should generate normal recursive calls, not tail-call optimized
+    const output = `
+(module
+  (func $fib (param $n i32) (result i32)
+    (if (result i32)
+      (i32.le_s (local.get $n) (i32.const 1))
+      (then
+        (local.get $n)
+      )
+      (else
+        (i32.add
+          (call $fib
+            (i32.sub (local.get $n) (i32.const 1))
+          )
+          (call $fib
+            (i32.sub (local.get $n) (i32.const 2))
+          )
+        )
+      )
+    )
+  )
+
+  (func $_start (export "_start") (result i32)
+    (call $fib (i32.const 10))
+  )
+
+  (export "fib" (func $fib))
+)
+`;
+
+    const lexer = new Lexer(input);
+    const parser = new Parser(lexer);
+    const codegen = new Codegen(parser.parseProgram());
+
+    assert.deepEqual(watToSexp(output), watToSexp(codegen.generate()));
+  });
 });
+

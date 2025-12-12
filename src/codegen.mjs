@@ -44,20 +44,23 @@ export class Codegen {
         const params = node[2].map(p => p[1]);
         const body = node[3]; // ['block', statements]
 
+        // Apply tail call elimination
+        const optimizedBody = this.eliminateTailCalls(body, name, params);
+
         let wat = `\n  (func $${name}`;
         params.forEach(p => {
             wat += ` (param $${p} i32)`;
         });
         wat += ` (result i32)`;
 
-        const locals = this.collectLocals(body, params);
+        const locals = this.collectLocals(optimizedBody, params);
         locals.forEach(l => {
             wat += `\n    (local $${l} i32)`;
         });
 
         // Body statements
         // body is ['block', [stmts...]]
-        const stmts = body[1];
+        const stmts = optimizedBody[1];
         
         // Check if we need to transform to if-else chain
         // Only transform if we have multiple if statements or if + other statements
@@ -94,6 +97,219 @@ export class Codegen {
 
         wat += `\n  )`;
         return wat;
+    }
+
+    eliminateTailCalls(body, funcName, params) {
+        // Check if function has ONLY tail recursive calls (no non-tail recursive calls)
+        if (!this.hasOnlyTailRecursion(body, funcName)) {
+            return body;
+        }
+
+        // Transform tail recursive function into iterative version
+        // Create shadow parameters for tail call elimination
+        const shadowParams = params.map(p => `_${p}_next`);
+        
+        // Transform the body to replace tail calls with parameter updates
+        const transformedStmts = this.transformTailCallsToLoop(body[1], funcName, params, shadowParams);
+        
+        return ['block', transformedStmts];
+    }
+
+    hasOnlyTailRecursion(body, funcName) {
+        // Check that the function has tail recursive calls AND no non-tail recursive calls
+        const hasTail = this.hasTailRecursiveCalls(body[1], funcName);
+        const hasNonTail = this.hasNonTailRecursiveCalls(body[1], funcName);
+        return hasTail && !hasNonTail;
+    }
+
+    hasNonTailRecursiveCalls(stmts, funcName) {
+        if (!Array.isArray(stmts)) return false;
+        
+        for (const stmt of stmts) {
+            if (this.containsNonTailRecursiveCall(stmt, funcName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    containsNonTailRecursiveCall(node, funcName) {
+        if (!Array.isArray(node)) return false;
+        
+        // Check return statements
+        if (node[0] === 'stmt' && node[1] && node[1][0] === 'return') {
+            const returnExpr = node[1][1];
+            // If it's not a tail call but contains a recursive call, it's a non-tail call
+            if (!this.isTailCall(returnExpr, funcName) && this.containsRecursiveCall(returnExpr, funcName)) {
+                return true;
+            }
+        }
+        
+        // Check if statements
+        if (node[0] === 'if') {
+            const consequence = node[2];
+            const alternative = node.length > 3 ? node[3] : null;
+            return this.containsNonTailRecursiveCall(consequence, funcName) || 
+                   (alternative && this.containsNonTailRecursiveCall(alternative, funcName));
+        }
+        
+        // Check blocks
+        if (node[0] === 'block' && Array.isArray(node[1])) {
+            return node[1].some(child => this.containsNonTailRecursiveCall(child, funcName));
+        }
+        
+        return false;
+    }
+
+    hasTailRecursiveCalls(stmts, funcName) {
+        if (!Array.isArray(stmts)) return false;
+        
+        for (const stmt of stmts) {
+            if (this.containsTailCall(stmt, funcName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    containsTailCall(node, funcName) {
+        if (!Array.isArray(node)) return false;
+        
+        // Check return statements - only direct calls are tail calls
+        if (node[0] === 'stmt' && node[1] && node[1][0] === 'return') {
+            const returnExpr = node[1][1];
+            // Only a direct call in tail position is a tail call
+            // Calls within expressions (like arguments to other calls) are NOT tail calls
+            return this.isTailCall(returnExpr, funcName);
+        }
+        
+        // Check if statements (need to check both branches)
+        if (node[0] === 'if') {
+            const consequence = node[2];
+            const alternative = node.length > 3 ? node[3] : null;
+            return this.containsTailCall(consequence, funcName) || 
+                   (alternative && this.containsTailCall(alternative, funcName));
+        }
+        
+        // Check blocks
+        if (node[0] === 'block' && Array.isArray(node[1])) {
+            return node[1].some(child => this.containsTailCall(child, funcName));
+        }
+        
+        return false;
+    }
+
+    isTailCall(expr, funcName) {
+        if (!Array.isArray(expr)) return false;
+        // Only a direct call to the function is a tail call
+        // Nested calls (e.g., as arguments) are not tail calls
+        if (expr[0] === 'call' && expr[1][1] === funcName) {
+            // Check if any of the arguments contain recursive calls
+            // If so, this is NOT a tail call
+            const args = expr[2] || [];
+            for (const arg of args) {
+                if (this.containsRecursiveCall(arg, funcName)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    containsRecursiveCall(expr, funcName) {
+        if (!Array.isArray(expr)) return false;
+        if (expr[0] === 'call' && expr[1][1] === funcName) {
+            return true;
+        }
+        // Recursively check all sub-expressions
+        return expr.some(child => 
+            Array.isArray(child) && this.containsRecursiveCall(child, funcName)
+        );
+    }
+
+    transformTailCallsToLoop(stmts, funcName, params, shadowParams) {
+        // Check if we need to transform to if-else chain first
+        const hasMultipleIfs = stmts.filter(s => s[0] === 'if').length > 1;
+        const firstIsIf = stmts.length > 0 && stmts[0][0] === 'if';
+        
+        let bodyStmt;
+        if (hasMultipleIfs || (firstIsIf && stmts.length > 1)) {
+            bodyStmt = this.transformStatementsToIfElseChain(stmts);
+        } else if (stmts.length === 1) {
+            bodyStmt = stmts[0];
+        } else {
+            bodyStmt = ['block', stmts];
+        }
+        
+        // Transform the body to replace tail calls
+        const transformedBody = this.replaceTailCallWithUpdate(bodyStmt, funcName, params, shadowParams);
+        
+        // Create the loop wrapper with shadow parameters
+        const result = [];
+        
+        // Add shadow parameter initialization
+        for (let i = 0; i < params.length; i++) {
+            result.push(['stmt', ['let', ['ident', shadowParams[i]], ['ident', params[i]]]]);
+        }
+        
+        // Add the loop
+        result.push(['stmt', ['tce_loop', transformedBody]]);
+        
+        return result;
+    }
+
+    replaceTailCallWithUpdate(node, funcName, params, shadowParams) {
+        if (!Array.isArray(node)) return node;
+        
+        // Handle return statement with tail call
+        if (node[0] === 'stmt' && node[1] && node[1][0] === 'return') {
+            const returnExpr = node[1][1];
+            if (this.isTailCall(returnExpr, funcName)) {
+                // Replace with parameter updates and continue
+                const callArgs = returnExpr[2];
+                const updates = [];
+                for (let i = 0; i < params.length; i++) {
+                    updates.push(['assign', ['ident', shadowParams[i]], callArgs[i]]);
+                }
+                for (let i = 0; i < params.length; i++) {
+                    updates.push(['assign', ['ident', params[i]], ['ident', shadowParams[i]]]);
+                }
+                return ['stmt', ['tce_tail_call', updates]];
+            }
+            // Non-tail call return - keep as is
+            return node;
+        }
+        
+        // Handle if statement
+        if (node[0] === 'if') {
+            const condition = node[1];
+            const consequence = this.replaceTailCallWithUpdate(node[2], funcName, params, shadowParams);
+            const alternative = node.length > 3 ? 
+                this.replaceTailCallWithUpdate(node[3], funcName, params, shadowParams) : null;
+            
+            if (alternative) {
+                return ['if', condition, consequence, alternative];
+            }
+            return ['if', condition, consequence];
+        }
+        
+        // Handle block
+        if (node[0] === 'block' && Array.isArray(node[1])) {
+            const transformedStmts = node[1].map(stmt =>
+                this.replaceTailCallWithUpdate(stmt, funcName, params, shadowParams)
+            );
+            return ['block', transformedStmts];
+        }
+        
+        // Recursively transform arrays
+        if (Array.isArray(node)) {
+            return node.map(child => 
+                Array.isArray(child) ? this.replaceTailCallWithUpdate(child, funcName, params, shadowParams) : child
+            );
+        }
+        
+        return node;
     }
 
     transformStatementsToIfElseChain(stmts) {
@@ -179,6 +395,74 @@ export class Codegen {
                 // ['if', condition, consequence] or ['if', condition, consequence, alternative]
                 return this.emitIfStatement(node);
 
+            case 'br':
+                // Branch instruction for tail call elimination
+                return `(br ${node[1]})`;
+
+            case 'tce_loop':
+                // Tail call elimination loop wrapper
+                const tceBody = node[1];
+                let tceWat = `(block $tail_loop\n`;
+                tceWat += `(loop $tail_continue\n`;
+                tceWat += this.emit(tceBody) + '\n';
+                tceWat += `)\n`;
+                tceWat += `)`;
+                return tceWat;
+
+            case 'tce_tail_call':
+                // Tail call updates and continue
+                const updates = node[1];
+                let updateWat = '';
+                for (const update of updates) {
+                    updateWat += `(local.set $${update[1][1]} ${this.emitExpression(update[2])})\n`;
+                }
+                updateWat += `(br $tail_continue)`;
+                return updateWat;
+
+            case 'tce_block':
+                // Block for tail call updates
+                const tceStmts = node[1];
+                return tceStmts.map(s => this.emit(s)).join('\n');
+
+            case 'tce_continue':
+                // Continue in tail call loop
+                return `(br $tail_continue)`;
+
+            case 'loop':
+                // ['loop', [label], body]
+                const loopLabel = node[1];
+                const loopBody = node[2];
+                let loopWat = `(loop ${loopLabel}\n`;
+                if (loopBody[0] === 'block') {
+                    loopWat += loopBody[1].map(s => this.emit(s)).join('\n') + '\n';
+                } else {
+                    loopWat += this.emit(loopBody) + '\n';
+                }
+                loopWat += `)`;
+                return loopWat;
+
+            case 'block':
+                // ['block', [label], body] or ['block', stmts]
+                if (typeof node[1] === 'string') {
+                    // Labeled block
+                    const blockLabel = node[1];
+                    const blockBody = node[2];
+                    let blockWat = `(block ${blockLabel}\n`;
+                    if (Array.isArray(blockBody)) {
+                        if (blockBody[0] === 'loop') {
+                            blockWat += this.emit(blockBody) + '\n';
+                        } else if (Array.isArray(blockBody[0])) {
+                            blockWat += blockBody.map(s => this.emit(s)).join('\n') + '\n';
+                        } else {
+                            blockWat += this.emit(blockBody) + '\n';
+                        }
+                    }
+                    blockWat += `)`;
+                    return blockWat;
+                }
+                // Fall through to default for unlabeled blocks
+                break;
+
             case 'call':
                  // Call as a statement
                  return `${this.emitExpression(node)}`;
@@ -193,6 +477,33 @@ export class Codegen {
         const condition = node[1];
         const consequence = node[2];
         const alternative = node.length > 3 ? node[3] : null;
+
+        // Check if this has tail calls (transformed tail recursive calls)
+        const hasTailCall = this.hasTailCall(consequence) || 
+                           (alternative && this.hasTailCall(alternative));
+        
+        if (hasTailCall) {
+            // If we have tail calls, emit as a regular if (without result)
+            // because tail calls will br to loop, not return
+            let result = `(if\n`;
+            result += `${this.emitExpression(condition)}\n`;
+            result += `(then\n`;
+            result += this.emit(consequence) + '\n';
+            result += `)\n`;
+            
+            if (alternative) {
+                result += `(else\n`;
+                if (Array.isArray(alternative) && alternative[0] === 'if') {
+                    result += this.emitIfStatement(alternative) + '\n';
+                } else {
+                    result += this.emit(alternative) + '\n';
+                }
+                result += `)\n`;
+            }
+            
+            result += `)`;
+            return result;
+        }
 
         // Check if the if statement returns a value (has return in consequence)
         const hasReturn = this.hasReturn(consequence);
@@ -257,10 +568,23 @@ export class Codegen {
     hasReturn(node) {
         if (!Array.isArray(node)) return false;
         if (node[0] === 'stmt' && node[1] && node[1][0] === 'return') return true;
+        if (node[0] === 'stmt' && node[1] && node[1][0] === 'tce_tail_call') return false; // Tail calls are not returns anymore
         if (node[0] === 'return') return true;
         // Check if it's a block containing a return statement
         if (node[0] === 'block' && Array.isArray(node[1])) {
             return node[1].some(stmt => this.hasReturn(stmt));
+        }
+        return false;
+    }
+
+    hasTailCall(node) {
+        if (!Array.isArray(node)) return false;
+        if (node[0] === 'stmt' && node[1] && node[1][0] === 'tce_tail_call') return true;
+        if (node[0] === 'block' && Array.isArray(node[1])) {
+            return node[1].some(stmt => this.hasTailCall(stmt));
+        }
+        if (node[0] === 'if') {
+            return this.hasTailCall(node[2]) || (node.length > 3 && this.hasTailCall(node[3]));
         }
         return false;
     }
