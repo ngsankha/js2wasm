@@ -4,6 +4,7 @@ export class Codegen {
         this.functions = [];
         this.startStatements = [];
         this.output = [];
+        this.constValues = new Map(); // Track const variable values per function
     }
 
     generate() {
@@ -44,6 +45,9 @@ export class Codegen {
         const params = node[2].map(p => p[1]);
         const body = node[3]; // ['block', statements]
 
+        // Reset const values for this function
+        this.constValues = new Map();
+
         // Apply tail call elimination
         const optimizedBody = this.eliminateTailCalls(body, name, params);
 
@@ -52,6 +56,9 @@ export class Codegen {
             wat += ` (param $${p} i32)`;
         });
         wat += ` (result i32)`;
+
+        // Collect const values before collecting locals
+        this.collectConstValues(optimizedBody);
 
         const locals = this.collectLocals(optimizedBody, params);
         locals.forEach(l => {
@@ -62,12 +69,22 @@ export class Codegen {
         // body is ['block', [stmts...]]
         const stmts = optimizedBody[1];
         
-        // Check if we need to transform to if-else chain
-        // Only transform if we have multiple if statements or if + other statements
+        // Check if TCE was applied (body contains tce_loop or tce_tail_call nodes)
+        const hasTCE = this.containsTCENodes(optimizedBody);
+        
+        // Transform to if-else chain if:
+        // 1. TCE is applied (for tail recursive functions), OR
+        // 2. All statements are if/return (expression-style functions)
+        const allStmtsAreIfOrReturn = stmts.every(s => 
+            s[0] === 'if' || 
+            (s[0] === 'stmt' && s[1] && s[1][0] === 'return') ||
+            s[0] === 'return'
+        );
+        
         const hasMultipleIfs = stmts.filter(s => s[0] === 'if').length > 1;
         const firstIsIf = stmts.length > 0 && stmts[0][0] === 'if';
         
-        if (hasMultipleIfs || (firstIsIf && stmts.length > 1)) {
+        if ((hasTCE || allStmtsAreIfOrReturn) && (hasMultipleIfs || (firstIsIf && stmts.length > 1))) {
             // Transform statements to handle if-else chains
             const transformedStmt = this.transformStatementsToIfElseChain(stmts);
             wat += '\n' + this.emit(transformedStmt);
@@ -312,6 +329,14 @@ export class Codegen {
         return node;
     }
 
+    containsTCENodes(node) {
+        if (!Array.isArray(node)) return false;
+        if (node[0] === 'tce_loop' || node[0] === 'tce_tail_call' || node[0] === 'tce_block' || node[0] === 'tce_continue') {
+            return true;
+        }
+        return node.some(child => Array.isArray(child) && this.containsTCENodes(child));
+    }
+
     transformStatementsToIfElseChain(stmts) {
         if (stmts.length === 0) return null;
         if (stmts.length === 1) return stmts[0];
@@ -328,14 +353,111 @@ export class Codegen {
         return firstStmt;
     }
 
+    collectConstValues(node) {
+        const traverse = (n) => {
+            if (!Array.isArray(n)) return;
+            if (n[0] === 'stmt' && n[1] && n[1][0] === 'const') {
+                const varName = n[1][1][1];
+                const value = n[1][2];
+                // Try to evaluate the expression with known const values
+                const evaluatedValue = this.tryEvaluateWithConsts(value);
+                if (this.isConstantExpression(evaluatedValue)) {
+                    this.constValues.set(varName, evaluatedValue);
+                }
+            }
+            n.forEach(child => {
+                if (Array.isArray(child)) traverse(child);
+            });
+        };
+        traverse(node);
+    }
+
+    tryEvaluateWithConsts(node) {
+        if (!Array.isArray(node)) return node;
+        
+        // If it's an identifier, try to substitute with const value
+        if (node[0] === 'ident') {
+            const varName = node[1];
+            if (this.constValues.has(varName)) {
+                return this.constValues.get(varName);
+            }
+            return node;
+        }
+        
+        // Recursively evaluate sub-expressions
+        if (['+', '-', '*', '/', '%'].includes(node[0])) {
+            const left = this.tryEvaluateWithConsts(node[1]);
+            const right = this.tryEvaluateWithConsts(node[2]);
+            
+            // If both are numbers, compute the result
+            if (left[0] === 'number' && right[0] === 'number') {
+                const leftVal = left[1];
+                const rightVal = right[1];
+                let result;
+                
+                switch (node[0]) {
+                    case '+': result = leftVal + rightVal; break;
+                    case '-': result = leftVal - rightVal; break;
+                    case '*': result = leftVal * rightVal; break;
+                    case '/': 
+                        if (rightVal === 0) return node;
+                        result = Math.floor(leftVal / rightVal); 
+                        break;
+                    case '%': 
+                        if (rightVal === 0) return node;
+                        result = leftVal % rightVal; 
+                        break;
+                }
+                
+                return ['number', result];
+            }
+            
+            return [node[0], left, right];
+        }
+        
+        if (node[0] === 'prefix') {
+            const operand = this.tryEvaluateWithConsts(node[2]);
+            if (operand[0] === 'number') {
+                if (node[1] === '-') {
+                    return ['number', -operand[1]];
+                } else if (node[1] === '!') {
+                    return ['number', operand[1] === 0 ? 1 : 0];
+                }
+            }
+            return [node[0], node[1], operand];
+        }
+        
+        return node;
+    }
+
+    isConstantExpression(node) {
+        if (!Array.isArray(node)) return false;
+        if (node[0] === 'number') return true;
+        // Could be extended to handle constant arithmetic expressions
+        if (['+', '-', '*', '/', '%'].includes(node[0])) {
+            return this.isConstantExpression(node[1]) && this.isConstantExpression(node[2]);
+        }
+        if (node[0] === 'prefix') {
+            return this.isConstantExpression(node[2]);
+        }
+        return false;
+    }
+
     collectLocals(node, existingParams) {
         const locals = new Set();
         
         const traverse = (n) => {
             if (!Array.isArray(n)) return;
-            if (n[0] === 'stmt' && n[1][0] === 'let') {
+            if (n[0] === 'stmt' && n[1] && n[1][0] === 'let') {
                 const varName = n[1][1][1];
                 if (!existingParams.includes(varName)) {
+                    locals.add(varName);
+                }
+            }
+            // Const variables that aren't inlined need locals too
+            if (n[0] === 'stmt' && n[1] && n[1][0] === 'const') {
+                const varName = n[1][1][1];
+                if (!existingParams.includes(varName) && !this.constValues.has(varName)) {
                     locals.add(varName);
                 }
             }
@@ -362,6 +484,17 @@ export class Codegen {
             
             case 'let':
                 return `(local.set $${node[1][1]} ${this.emitExpression(node[2])})`;
+            
+            case 'const':
+                // For const with constant values, we inline them, so no need to set
+                // For const with non-constant values, treat like let but track for immutability checking
+                const constVar = node[1][1];
+                if (this.constValues.has(constVar)) {
+                    // Constant value - no need to emit, will be inlined
+                    return '';
+                }
+                // Non-constant const - emit like let (but we won't allow reassignment)
+                return `(local.set $${constVar} ${this.emitExpression(node[2])})`;
             
             case 'assign':
                 return `(local.set $${node[1][1]} ${this.emitExpression(node[2])})`;
@@ -506,9 +639,11 @@ export class Codegen {
         }
 
         // Check if the if statement returns a value (has return in consequence)
+        // AND has an alternative (if-expressions in WASM require both branches)
         const hasReturn = this.hasReturn(consequence);
+        const hasAlternative = alternative !== null && alternative !== undefined;
 
-        if (hasReturn) {
+        if (hasReturn && hasAlternative) {
             // Emit as an if expression with result
             let result = `(if (result i32)\n`;
             result += `${this.emitExpression(condition)}\n`;
@@ -536,6 +671,19 @@ export class Codegen {
             return result;
         } else {
             // Emit as a regular if statement (without result)
+            // Special case: if consequence has return but no alternative, 
+            // we need to emit the return instruction explicitly
+            if (hasReturn && !hasAlternative) {
+                let result = `(if\n`;
+                result += `${this.emitExpression(condition)}\n`;
+                result += `(then\n`;
+                const returnValue = this.extractReturnValue(consequence);
+                result += `(return ${this.emitExpression(returnValue)})\n`;
+                result += `)\n`;
+                result += `)`;
+                return result;
+            }
+            
             let result = `(if\n`;
             result += `${this.emitExpression(condition)}\n`;
             result += `(then\n`;
@@ -614,7 +762,13 @@ export class Codegen {
 
         switch (type) {
             case 'ident':
-                return `(local.get $${node[1]})`;
+                // Check if this identifier is a const with a constant value
+                const varName = node[1];
+                if (this.constValues.has(varName)) {
+                    // Inline the constant value
+                    return this.emitExpression(this.constValues.get(varName));
+                }
+                return `(local.get $${varName})`;
             case 'number':
                 return `(i32.const ${node[1]})`;
             case 'call':

@@ -126,6 +126,9 @@ class Parser {
         if (this.curTokenIs(TOKEN_TYPES.LET)) {
             return this.parseLetStatement();
         }
+        if (this.curTokenIs(TOKEN_TYPES.CONST)) {
+            return this.parseConstStatement();
+        }
         if (this.curTokenIs(TOKEN_TYPES.RETURN)) {
             return this.parseReturnStatement();
         }
@@ -162,6 +165,28 @@ class Parser {
         }
 
         return ['stmt', ['let', identifier, value]];
+    }
+
+    parseConstStatement() {
+        if (!this.expectPeek(TOKEN_TYPES.IDENTIFIER)) {
+            return null;
+        }
+
+        const identifier = ['ident', this.currentToken.literal];
+
+        if (!this.expectPeek(TOKEN_TYPES.ASSIGN)) {
+            return null;
+        }
+
+        this.nextToken();
+
+        const value = this.parseExpression(PRECEDENCES.LOWEST);
+
+        if (this.peekTokenIs(TOKEN_TYPES.SEMICOLON)) {
+            this.nextToken();
+        }
+
+        return ['stmt', ['const', identifier, value]];
     }
 
     parseExpressionStatement() {

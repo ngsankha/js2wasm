@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Lexer } from './src/lexer.mjs';
 import { Parser } from './src/parser.mjs';
+import { Optimizer } from './src/optimizer.mjs';
 import { Codegen } from './src/codegen.mjs';
 
 const args = process.argv.slice(2);
@@ -20,7 +21,12 @@ const sourceCode = fs.readFileSync(path.resolve(sourceFile), 'utf-8');
 const lexer = new Lexer(sourceCode);
 const parser = new Parser(lexer);
 const ast = parser.parseProgram();
-const codegen = new Codegen(ast);
+
+// Optimize AST
+const optimizer = new Optimizer(ast);
+const optimizedAst = optimizer.optimize();
+
+const codegen = new Codegen(optimizedAst);
 const output = codegen.generate();
 
 console.log(output);
