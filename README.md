@@ -1,6 +1,6 @@
 # JavaScript to WebAssembly Compiler
 
-A lightweight, optimizing compiler that transforms a subset of JavaScript into WebAssembly (WASM). This is built for the Humera interview.
+A lightweight, optimizing compiler that transforms a subset of JavaScript into WebAssembly (WASM).
 
 ## Features
 
