@@ -1,0 +1,11 @@
+{
+  "name": "humera-interview",
+  "version": "1.0.0",
+  "description": "WASM compiler",
+  "main": "index.js",
+  "scripts": {
+    "test": "npm test"
+  },
+  "author": "Sankha Narayan Guria <sankha93@gmail.com>",
+  "license": "ISC"
+}
