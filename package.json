@@ -4,7 +4,7 @@
   "description": "WASM compiler",
   "main": "index.js",
   "scripts": {
-    "test": "npm test"
+    "test": "node --test test/*.test.*"
   },
   "author": "Sankha Narayan Guria <sankha93@gmail.com>",
   "license": "ISC"
