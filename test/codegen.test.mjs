@@ -494,12 +494,12 @@ sum(10, 0);
     (local $_acc_next i32)
     (local.set $_n_next (local.get $n))
     (local.set $_acc_next (local.get $acc))
-    (block $tail_loop
+    (block $tail_loop (result i32)
       (loop $tail_continue
         (if
           (i32.eq (local.get $n) (i32.const 0))
           (then
-            (local.get $acc)
+            (br $tail_loop (local.get $acc))
           )
           (else
             (local.set $_n_next (i32.sub (local.get $n) (i32.const 1)))
@@ -510,6 +510,7 @@ sum(10, 0);
           )
         )
       )
+      (unreachable)
     )
   )
 
@@ -543,12 +544,12 @@ countdown(100);
   (func $countdown (param $n i32) (result i32)
     (local $_n_next i32)
     (local.set $_n_next (local.get $n))
-    (block $tail_loop
+    (block $tail_loop (result i32)
       (loop $tail_continue
         (if
           (i32.le_s (local.get $n) (i32.const 0))
           (then
-            (i32.const 0)
+            (br $tail_loop (i32.const 0))
           )
           (else
             (local.set $_n_next (i32.sub (local.get $n) (i32.const 1)))
@@ -557,6 +558,7 @@ countdown(100);
           )
         )
       )
+      (unreachable)
     )
   )
 

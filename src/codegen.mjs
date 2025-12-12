@@ -87,11 +87,13 @@ export class Codegen {
         if ((hasTCE || allStmtsAreIfOrReturn) && (hasMultipleIfs || (firstIsIf && stmts.length > 1))) {
             // Transform statements to handle if-else chains
             const transformedStmt = this.transformStatementsToIfElseChain(stmts);
-            wat += '\n' + this.emit(transformedStmt);
+            wat += '\n' + this.emit(transformedStmt, true); // Mark as last statement
         } else {
             // Regular emission
-            for (const stmt of stmts) {
-                wat += '\n' + this.emit(stmt);
+            for (let i = 0; i < stmts.length; i++) {
+                const stmt = stmts[i];
+                const isLast = i === stmts.length - 1;
+                wat += '\n' + this.emit(stmt, isLast);
             }
         }
 
@@ -470,17 +472,17 @@ export class Codegen {
         return Array.from(locals);
     }
 
-    emit(node) {
+    emit(node, isLastStatement = false, options = {}) {
         if (!Array.isArray(node)) return '';
         const type = node[0];
 
         switch (type) {
             case 'block':
                 // Blocks inside expressions (like if/while bodies)
-                return node[1].map(s => this.emit(s)).join('\n');
+                return node[1].map(s => this.emit(s, false, options)).join('\n');
             
             case 'stmt':
-                return this.emit(node[1]);
+                return this.emit(node[1], isLastStatement, options);
             
             case 'let':
                 return `(local.set $${node[1][1]} ${this.emitExpression(node[2])})`;
@@ -500,7 +502,16 @@ export class Codegen {
                 return `(local.set $${node[1][1]} ${this.emitExpression(node[2])})`;
             
             case 'return':
-                return `${this.emitExpression(node[1])}`;
+                // If this is the last statement in a block, just emit the value (implicit return)
+                // If we're inside a TCE loop, use br to exit the loop
+                // Otherwise, emit explicit return
+                if (options.insideTCELoop) {
+                    return `(br $tail_loop ${this.emitExpression(node[1])})`;
+                } else if (isLastStatement) {
+                    return `${this.emitExpression(node[1])}`;
+                } else {
+                    return `(return ${this.emitExpression(node[1])})`;
+                }
             
             case 'while':
                 // ['while', cond, body]
@@ -526,7 +537,7 @@ export class Codegen {
 
             case 'if':
                 // ['if', condition, consequence] or ['if', condition, consequence, alternative]
-                return this.emitIfStatement(node);
+                return this.emitIfStatement(node, isLastStatement, options);
 
             case 'br':
                 // Branch instruction for tail call elimination
@@ -535,10 +546,12 @@ export class Codegen {
             case 'tce_loop':
                 // Tail call elimination loop wrapper
                 const tceBody = node[1];
-                let tceWat = `(block $tail_loop\n`;
+                let tceWat = `(block $tail_loop (result i32)\n`;
                 tceWat += `(loop $tail_continue\n`;
-                tceWat += this.emit(tceBody) + '\n';
+                // Mark that we're inside a TCE loop
+                tceWat += this.emit(tceBody, true, { insideTCELoop: true }) + '\n';
                 tceWat += `)\n`;
+                tceWat += `(unreachable)\n`; // Should never reach here
                 tceWat += `)`;
                 return tceWat;
 
@@ -606,7 +619,7 @@ export class Codegen {
         }
     }
 
-    emitIfStatement(node) {
+    emitIfStatement(node, isLastStatement = false, options = {}) {
         const condition = node[1];
         const consequence = node[2];
         const alternative = node.length > 3 ? node[3] : null;
@@ -621,15 +634,15 @@ export class Codegen {
             let result = `(if\n`;
             result += `${this.emitExpression(condition)}\n`;
             result += `(then\n`;
-            result += this.emit(consequence) + '\n';
+            result += this.emit(consequence, false, options) + '\n';
             result += `)\n`;
             
             if (alternative) {
                 result += `(else\n`;
                 if (Array.isArray(alternative) && alternative[0] === 'if') {
-                    result += this.emitIfStatement(alternative) + '\n';
+                    result += this.emitIfStatement(alternative, false, options) + '\n';
                 } else {
-                    result += this.emit(alternative) + '\n';
+                    result += this.emit(alternative, false, options) + '\n';
                 }
                 result += `)\n`;
             }
@@ -643,7 +656,8 @@ export class Codegen {
         const hasReturn = this.hasReturn(consequence);
         const hasAlternative = alternative !== null && alternative !== undefined;
 
-        if (hasReturn && hasAlternative) {
+        // Only emit as result-producing if when it's the last statement
+        if (hasReturn && hasAlternative && isLastStatement) {
             // Emit as an if expression with result
             let result = `(if (result i32)\n`;
             result += `${this.emitExpression(condition)}\n`;
@@ -658,8 +672,8 @@ export class Codegen {
                 result += `(else\n`;
                 // Check if alternative is another if statement
                 if (Array.isArray(alternative) && alternative[0] === 'if') {
-                    // Nested if - emit it indented
-                    result += this.emitIfStatement(alternative) + '\n';
+                    // Nested if - emit it indented, also as result-producing
+                    result += this.emitIfStatement(alternative, true) + '\n';
                 } else {
                     const altReturnValue = this.extractReturnValue(alternative);
                     result += this.emitExpression(altReturnValue) + '\n';
@@ -680,6 +694,30 @@ export class Codegen {
                 const returnValue = this.extractReturnValue(consequence);
                 result += `(return ${this.emitExpression(returnValue)})\n`;
                 result += `)\n`;
+                result += `)`;
+                return result;
+            }
+            
+            // If both branches have return (but not the last statement), emit explicit returns
+            if (hasReturn && hasAlternative && !isLastStatement) {
+                let result = `(if\n`;
+                result += `${this.emitExpression(condition)}\n`;
+                result += `(then\n`;
+                const returnValue = this.extractReturnValue(consequence);
+                result += `(return ${this.emitExpression(returnValue)})\n`;
+                result += `)\n`;
+                
+                if (alternative) {
+                    result += `(else\n`;
+                    if (Array.isArray(alternative) && alternative[0] === 'if') {
+                        result += this.emitIfStatement(alternative) + '\n';
+                    } else {
+                        const altReturnValue = this.extractReturnValue(alternative);
+                        result += `(return ${this.emitExpression(altReturnValue)})\n`;
+                    }
+                    result += `)\n`;
+                }
+                
                 result += `)`;
                 return result;
             }
